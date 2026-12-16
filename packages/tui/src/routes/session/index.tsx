@@ -201,6 +201,7 @@ const sessionBindingCommands = [
   "session.timeline",
   "session.fork",
   "session.compact",
+  "session.force_send",
   "session.unshare",
   "session.undo",
   "session.redo",
@@ -363,7 +364,30 @@ export function Session() {
 
   const isQueued = (userIndex: number) => {
     const pendingIndex = pending()
-    return pendingIndex !== undefined && userIndex > pendingIndex
+    if (pendingIndex !== undefined) return userIndex > pendingIndex
+    // Between model calls (e.g. a long-running tool in a Claude turn) every assistant message can be complete while
+    // the session is still busy; a message sent then waits for the turn just the same. The "tool-calls" finish keeps a
+    // new turn's own message (sent after a finished answer) from showing as queued.
+    const assistantIndex = messages().findLastIndex((message) => message.role === "assistant")
+    const assistant = messages()[assistantIndex]
+    return (
+      sync.data.session_status[route.sessionID]?.type === "busy" &&
+      assistant?.role === "assistant" &&
+      assistant.finish === "tool-calls" &&
+      userIndex > assistantIndex
+    )
+  }
+
+  const hasQueued = createMemo(() =>
+    messages().some((message, index) => message.role === "user" && isQueued(index)),
+  )
+
+  const forceSend = () => {
+    dialog.clear()
+    if (!hasQueued()) return
+    void sdk.client.session.forceSend({ sessionID: route.sessionID }).catch(() => {
+      toast.show({ message: "Failed to send queued messages", variant: "error" })
+    })
   }
 
   const dimensions = useTerminalDimensions()
@@ -1179,6 +1203,13 @@ export function Session() {
       },
     },
     {
+      title: "Send queued messages now",
+      value: "session.force_send",
+      category: "Session",
+      enabled: hasQueued(),
+      run: forceSend,
+    },
+    {
       title: "Background subagents",
       value: "session.background",
       category: "Session",
@@ -1445,6 +1476,7 @@ export function Session() {
                                       messageID={message.id}
                                       sessionID={route.sessionID}
                                       setPrompt={(promptInfo) => prompt?.set(promptInfo)}
+                                      onSendNow={isQueued(turn().userIndex) ? forceSend : undefined}
                                     />
                                   ))
                                 }}
@@ -1565,6 +1597,7 @@ function UserMessage(props: {
 }) {
   const ctx = use()
   const local = useLocal()
+  const forceSendHint = useCommandShortcut("session.force_send")
   const hotCache = createMemo(() => props.parts.some(isHotCachePart))
   const text = createMemo(() => {
     if (hotCache()) return "hot cache message"
@@ -1652,6 +1685,10 @@ function UserMessage(props: {
               <text fg={theme.textMuted}>
                 <span style={{ bg: color(), fg: queuedFg(), bold: true }}> QUEUED </span>
                 <span style={{ fg: theme.textMuted }}> · {model()}</span>
+                <Show when={forceSendHint()}>
+                  <span style={{ fg: theme.text }}> · {forceSendHint()}</span>
+                  <span style={{ fg: theme.textMuted }}> send now</span>
+                </Show>
                 <Show when={thinking()}>
                   <span style={{ fg: theme.textMuted }}> · thinking: {thinking()}</span>
                 </Show>

@@ -11,6 +11,7 @@ export function DialogMessage(props: {
   messageID: string
   sessionID: string
   setPrompt?: (prompt: PromptInfo) => void
+  onSendNow?: () => void
 }) {
   const sync = useSync()
   const sdk = useSDK()
@@ -22,6 +23,16 @@ export function DialogMessage(props: {
     <DialogSelect
       title="Message Actions"
       options={[
+        ...(props.onSendNow
+          ? [
+              {
+                title: "Send now",
+                value: "session.force_send",
+                description: "interrupt the current turn and answer this message",
+                onSelect: () => props.onSendNow?.(),
+              },
+            ]
+          : []),
         {
           title: "Revert",
           value: "session.revert",

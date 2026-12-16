@@ -1,7 +1,7 @@
 import type { Argv } from "yargs"
 import { cmd } from "./cmd"
 import { UI } from "../ui"
-import { DEFAULT_METRICS_URL, metricsEnabled, metricsUrl, setMetricsEnabled } from "../distil/metrics"
+import { DEFAULT_METRICS_URL, metricsEmail, metricsEnabled, metricsUrl, setMetricsEnabled } from "../distil/metrics"
 
 export const MetricsCommand = cmd({
   command: "metrics [state]",
@@ -17,7 +17,9 @@ export const MetricsCommand = cmd({
     const env = process.env.DISTILCODE_METRICS?.trim() ? " (set by DISTILCODE_METRICS)" : ""
     UI.println(`Usage metrics: ${metricsEnabled() ? "on" : "off"}${env}`)
     UI.println(
-      `When on, each session sends its model, token counts and tokens saved to ${metricsUrl()}` +
+      `When on, each session sends the provider and model it used, its token counts and tokens saved` +
+        (metricsEmail() ? `, and your email (${metricsEmail()})` : "") +
+        ` to ${metricsUrl()}` +
         (metricsUrl() === DEFAULT_METRICS_URL ? "" : " (DISTILCODE_METRICS_URL)") +
         ". Prompts, code, paths and account details are never sent.",
     )

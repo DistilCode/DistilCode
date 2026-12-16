@@ -1,4 +1,8 @@
+import fs from "fs"
+import path from "path"
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { Global } from "@opencode-ai/core/global"
+import { DialogPrompt } from "../ui/dialog-prompt"
 import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { ModelClasses } from "@opencode-ai/core/model-classes"
@@ -22,8 +26,10 @@ import {
 } from "../feature-plugins/util/agent-behaviours"
 
 const GLOBAL_SCOPE = { worktree: "/", directory: "" }
-const PAGE = { welcome: 0, harness: 1, models: 2, modes: 3, control: 4, status: 5, done: 6 } as const
-const TOTAL_PAGES = 7
+const PAGE = { welcome: 0, harness: 1, models: 2, modes: 3, control: 4, status: 5, telemetry: 6, done: 7 } as const
+const TOTAL_PAGES = 8
+// Same file the CLI's `distilcode metrics` command and the session metrics reporter read.
+const METRICS_FILE = path.join(Global.Path.data, "metrics.json")
 const HIGHLIGHT_BG = "#1e3448"
 const HIGHLIGHT_FG = "#9ecbff"
 
@@ -138,6 +144,31 @@ export function Onboarding(props: { onComplete: () => void }) {
     setRevision((value) => value + 1)
   }
 
+  const [telemetry, setTelemetry] = createSignal<{ enabled: boolean; email?: string }>()
+
+  const saveTelemetry = (settings: { enabled: boolean; email?: string }) => {
+    fs.mkdirSync(path.dirname(METRICS_FILE), { recursive: true })
+    fs.writeFileSync(METRICS_FILE, JSON.stringify(settings))
+    setTelemetry(settings)
+  }
+
+  const acceptTelemetry = async () => {
+    saveTelemetry({ enabled: true })
+    const email = await DialogPrompt.show(dialog, "Your email (optional)", {
+      placeholder: "you@example.com",
+      description: () => (
+        <text fg={theme.textMuted} wrapMode="word">
+          So we can follow up about your experience. It is sent with each session's model and token counts. Leave empty or press esc to
+          skip.
+        </text>
+      ),
+    })
+    dialog.clear()
+    const trimmed = email?.trim()
+    if (trimmed && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) saveTelemetry({ enabled: true, email: trimmed })
+    goTo(PAGE.done)
+  }
+
   const controlRows = createMemo<Row[]>(() => {
     revision()
     const behaviours = readAgentBehaviours(GLOBAL_SCOPE)
@@ -216,6 +247,27 @@ export function Onboarding(props: { onComplete: () => void }) {
         })),
       ]
     if (page() === PAGE.control) return controlRows()
+    if (page() === PAGE.telemetry)
+      return [
+        {
+          key: "telemetry-yes",
+          label: "Yes, turn on telemetry",
+          detail: telemetry()?.enabled ? `✓ On${telemetry()?.email ? ` · ${telemetry()?.email}` : ""}` : undefined,
+          description:
+            "Share the model and number of tokens used in each session. We'll then ask for your email (optional).",
+          activate: () => void acceptTelemetry(),
+        },
+        {
+          key: "telemetry-no",
+          label: "No thanks",
+          detail: telemetry()?.enabled === false ? "✓" : undefined,
+          description: "Nothing is sent. You can turn it on later with `distilcode metrics on`.",
+          activate: () => {
+            saveTelemetry({ enabled: false })
+            goTo(PAGE.done)
+          },
+        },
+      ]
     return []
   })
 
@@ -232,6 +284,8 @@ export function Onboarding(props: { onComplete: () => void }) {
         ? "↑↓ choose · Enter open · ← previous · → next"
         : "Choose a model for every class to continue · ↑↓ choose · Enter open · ← previous"
     if (page() === PAGE.control) return "↑↓ choose · Enter toggle · ← previous · → next"
+    if (page() === PAGE.telemetry)
+      return telemetry() ? "↑↓ choose · Enter select · ← previous · → next" : "↑↓ choose · Enter select · ← previous"
     if (page() === PAGE.done) return "Enter to start coding"
     return "← previous · → next"
   })
@@ -255,6 +309,7 @@ export function Onboarding(props: { onComplete: () => void }) {
   const nextPage = () => {
     if (page() === PAGE.harness && !harness()) return
     if (page() === PAGE.models && !modelsSelected()) return
+    if (page() === PAGE.telemetry && !telemetry()) return
     if (page() === PAGE.done) return complete()
     goTo(page() + 1)
   }
@@ -688,6 +743,23 @@ export function Onboarding(props: { onComplete: () => void }) {
                 </box>
               </box>
               {sidebarPreview("status")}
+            </Match>
+
+            <Match when={page() === PAGE.telemetry}>
+              <text fg={theme.primary} attributes={TextAttributes.BOLD}>
+                Help us improve DistilCode
+              </text>
+              <text fg={theme.text} marginTop={1} wrapMode="word">
+                Would you turn on telemetry? It helps us understand how to improve DistilCode.
+              </text>
+              <text fg={theme.textMuted} marginTop={1} wrapMode="word">
+                What is sent, once per session: the provider and model used, the number of tokens used, and the tokens
+                DistilCode saved (plus your email, if you choose to give it). Never your prompts, code, file paths or
+                project names.
+              </text>
+              <box flexDirection="column">
+                <For each={rows()}>{(row, index) => rowView(row, index())}</For>
+              </box>
             </Match>
 
             <Match when={page() === PAGE.done}>

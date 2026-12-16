@@ -86,8 +86,6 @@ import { ClaudeRunner } from "@/claude/runner"
 import { ColdCache } from "./cold-cache"
 import { Question } from "@/question"
 import { repoKey } from "@opencode-ai/core/repo-key"
-import { ProviderTransform } from "@/provider/transform"
-import { ToolJsonSchema } from "@/tool/json-schema"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -1198,6 +1196,9 @@ const layer = Layer.effect(
     const heaterFibers = new Map<SessionID, Fiber.Fiber<void>>()
     // Last successful heater refresh per session; refreshes leave no message behind to date them by.
     const heatedAt = new Map<SessionID, number>()
+    // Last request sent for each session. Anthropic only reuses a cache entry when the prefix (tools, system, messages,
+    // tool_choice) matches byte for byte, so the heater replays this instead of rebuilding a request of its own.
+    const lastRequest = new Map<SessionID, LLM.StreamInput>()
 
     const lastCacheWrite = (sessionID: SessionID, messages: SessionV1.WithParts[]) => {
       const last = messages.findLast((message) => message.info.role === "assistant" && !message.parts.some(isHotCachePart))
@@ -1234,57 +1235,9 @@ const layer = Layer.effect(
       if (!lastUser || lastUser.info.role !== "user") return false
       // Claude Code keeps its own prompt cache; there is no provider model here to ping.
       if (ClaudeRunner.routes(lastUser.info)) return false
-      const agent = yield* agents.get(lastUser.info.agent)
-      if (!agent) return false
-      const model = yield* getModel(lastUser.info.model.providerID, lastUser.info.model.modelID, sessionID)
-      const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
-      const history = messages.filter(
-        (message) =>
-          !message.parts.some(isHotCachePart) &&
-          !message.parts.some(
-            (part) => part.type === "tool" && (part.state.status === "pending" || part.state.status === "running"),
-          ),
-      )
-      const mode = modeModelID(history) ?? model.id
-      const [skills, env, instructions, mcpInstructions, modelMessages, availableTools] = yield* Effect.all([
-        sys.skills(agent),
-        sys.environment(model),
-        instruction.system(),
-        sys.mcp(agent, session.permission),
-        MessageV2.toModelMessagesEffect(history, model),
-        registry.tools({
-          modelID: ModelV2.ID.make(model.api.id),
-          providerID: model.providerID,
-          model,
-          modeModelID: mode,
-          agent,
-          permission: session.permission,
-        }),
-      ])
-      const tools = Object.fromEntries(
-        availableTools.map((item) => [
-          item.id,
-          tool({
-            description: item.description,
-            inputSchema: jsonSchema(ProviderTransform.schema(model, ToolJsonSchema.fromTool(item))),
-          }),
-        ]),
-      )
-      const system = [
-        ...env,
-        ...instructions,
-        ...(mcpInstructions ? [mcpInstructions] : []),
-        ...(skills ? [skills] : []),
-        ...(dumbModelEnabled(mode)
-          ? Permission.disabled(["summarize_phase"], agent.permission).size === 0
-            ? [DUMB_MODEL_DISCIPLINE_PROMPT]
-            : []
-          : !phasesDisabled &&
-              Permission.disabled(["begin_phase", "end_phase", "recall_phase"], agent.permission).size === 0
-            ? [PHASE_DISCIPLINE_PROMPT]
-            : []),
-        ...(Permission.disabled(["smart_bash"], agent.permission).size === 0 ? [SMART_BASH_PROMPT] : []),
-      ]
+      // Only replay a request built from the latest user message; anything older would warm a prefix nobody needs.
+      const request = lastRequest.get(sessionID)
+      if (!request || request.user.id !== lastUser.info.id) return false
       const baseline = messages
         .map(
           (message) =>
@@ -1293,20 +1246,7 @@ const layer = Layer.effect(
         .join("|")
       const pendingQuestions = (yield* question.list()).filter((item) => item.sessionID === sessionID).map((item) => item.id)
       const pendingPermissions = (yield* permission.list()).filter((item) => item.sessionID === sessionID).map((item) => item.id)
-      const refresh = llm
-        .stream({
-          user: lastUser.info,
-          sessionID,
-          parentSessionID: session.parentID,
-          model,
-          agent,
-          permission: session.permission,
-          system,
-          messages: [...modelMessages, { role: "user", content: "Say ok" }],
-          tools,
-          toolChoice: "none",
-        })
-        .pipe(Stream.runDrain, Effect.as(true))
+      const refresh = llm.keepAlive(request).pipe(Effect.as(true))
       const activity = Effect.gen(function* () {
         while (true) {
           yield* Effect.sleep(Duration.seconds(1))
@@ -1394,7 +1334,14 @@ const layer = Layer.effect(
             metadata: { cacheUpkeep: true },
           } satisfies SessionV1.TextPart)
         }
-      }).pipe(Effect.ensuring(Effect.sync(() => heaterFibers.delete(sessionID))))
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            heaterFibers.delete(sessionID)
+            lastRequest.delete(sessionID)
+          }),
+        ),
+      )
 
     const ensureHeater = Effect.fn("SessionPrompt.ensureHeater")(function* (sessionID: SessionID) {
       if (heaterFibers.has(sessionID)) return
@@ -1577,6 +1524,11 @@ const layer = Layer.effect(
               Effect.provideService(Question.Service, question),
               Effect.provideService(EventV2Bridge.Service, events),
             )
+            // A message sent while the turn ran joins this loop instead of starting its own. If Claude never saw it
+            // (no answer after it), run again so it is not left unanswered.
+            const after = yield* sessions.messages({ sessionID }).pipe(Effect.orDie)
+            const waiting = after.slice(after.findLastIndex((m) => m.info.role === "assistant") + 1)
+            if (waiting.some((m) => m.info.role === "user" && m.info.id > lastUser.id)) continue
             break
           }
           if (step === 1)
@@ -1756,7 +1708,7 @@ const layer = Layer.effect(
             if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
             // A normal model turn breaks the streak of consecutive cache refreshes.
             yield* Effect.promise(() => writeHeatCache(sessionID, { refreshCount: 0 }))
-            const result = yield* handle.process({
+            const request: LLM.StreamInput = {
               user: lastUser,
               agent,
               permission: session.permission,
@@ -1772,7 +1724,9 @@ const layer = Layer.effect(
               tools,
               model,
               toolChoice: structuredOutputToolChoice({ format, reasoning: model.capabilities.reasoning }),
-            })
+            }
+            lastRequest.set(sessionID, request)
+            const result = yield* handle.process(request)
 
             if (structured !== undefined) {
               handle.message.structured = structured

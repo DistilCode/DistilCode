@@ -1,8 +1,9 @@
 /**
- * Opt-in usage metrics. Off unless the user runs `distilcode metrics on` or sets DISTILCODE_METRICS=1.
- * When on, each session sends one report when it closes: the model it used, its token counts and the tokens
- * DistilCode saved, plus a random id generated for that one report so the server can drop duplicates. Never prompts,
- * code, file paths, local session ids or account details.
+ * Opt-in usage metrics. Off unless the user accepts telemetry during onboarding, runs `distilcode metrics on`, or sets
+ * DISTILCODE_METRICS=1. When on, each session sends one report when it closes: the provider and model it used, its
+ * token counts and the tokens DistilCode saved, the email the user chose to give (if any), plus a random id generated
+ * for that one report so the server can drop duplicates. Never prompts, code, file paths, local session ids or
+ * account details.
  */
 import fs from "fs"
 import path from "path"
@@ -16,6 +17,8 @@ const settingsFile = () => path.join(Global.Path.data, "metrics.json")
 export type MetricsPayload = {
   /** Random per report; not derived from the local session. */
   sessionId: string
+  /** Only present when the user gave it while opting in. */
+  email?: string
   provider?: string
   model?: string
   inputTokens: number
@@ -33,25 +36,35 @@ export function metricsEnabled() {
   const env = process.env.DISTILCODE_METRICS?.trim().toLowerCase()
   if (env === "1" || env === "true") return true
   if (env === "0" || env === "false") return false
-  try {
-    return (JSON.parse(fs.readFileSync(settingsFile(), "utf-8")) as { enabled?: unknown }).enabled === true
-  } catch {
-    return false
-  }
+  return readSettings().enabled === true
 }
 
 export function setMetricsEnabled(enabled: boolean) {
   fs.mkdirSync(path.dirname(settingsFile()), { recursive: true })
-  fs.writeFileSync(settingsFile(), JSON.stringify({ enabled }))
+  fs.writeFileSync(settingsFile(), JSON.stringify({ ...readSettings(), enabled }))
+}
+
+export function metricsEmail() {
+  const email = readSettings().email
+  return typeof email === "string" && email.trim() ? email.trim() : undefined
+}
+
+function readSettings(): { enabled?: unknown; email?: unknown } {
+  try {
+    return JSON.parse(fs.readFileSync(settingsFile(), "utf-8"))
+  } catch {
+    return {}
+  }
 }
 
 export function metricsUrl() {
   return process.env.DISTILCODE_METRICS_URL?.trim() || DEFAULT_METRICS_URL
 }
 
-export function buildMetricsPayload(summary: SessionSummary): MetricsPayload {
+export function buildMetricsPayload(summary: SessionSummary, email = metricsEmail()): MetricsPayload {
   return {
     sessionId: crypto.randomUUID(),
+    ...(email ? { email } : {}),
     ...(summary.provider ? { provider: summary.provider } : {}),
     ...(summary.model ? { model: summary.model } : {}),
     inputTokens: summary.inputTokens,

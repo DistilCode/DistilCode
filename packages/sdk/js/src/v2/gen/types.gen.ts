@@ -1821,6 +1821,7 @@ export type ProviderConfig = {
           [key: string]: unknown | boolean | undefined
         }
       }
+      fallback?: string
     }
   }
 }
@@ -1932,6 +1933,20 @@ export type Config = {
   autoupdate?: boolean | "notify"
   disabled_providers?: Array<string>
   enabled_providers?: Array<string>
+  early_window?: {
+    /**
+     * Enable the daily preemptive rolling-window request
+     */
+    enabled: boolean
+    /**
+     * Time of day to send the request, in 24-hour HH:mm host-local time
+     */
+    time: string
+    /**
+     * Provider ids to send the preemptive request to
+     */
+    providers: Array<string>
+  }
   model?: string
   small_model?: string
   default_agent?: string
@@ -2550,6 +2565,11 @@ export type NotFoundError = {
   }
 }
 
+export type ForbiddenError = {
+  _tag: "ForbiddenError"
+  message: string
+}
+
 export type TextPartInput = {
   id?: string
   type: "text"
@@ -2790,16 +2810,6 @@ export type ProviderNotFoundError = {
   message: string
 }
 
-export type OutputFormat1 =
-  | {
-      type: "text"
-    }
-  | {
-      type: "json_schema"
-      schema: JsonSchema
-      retryCount?: number
-    }
-
 export type SessionStatus2 = {
   id: string
   metadata?: {
@@ -2946,11 +2956,6 @@ export type V2Event =
   | GlobalDisposed
 
 export type V2EventStream = string
-
-export type ForbiddenError = {
-  _tag: "ForbiddenError"
-  message: string
-}
 
 export type ProjectCopyError = {
   name: "ProjectCopyError"
@@ -8431,6 +8436,39 @@ export type FormatterStatusResponses = {
 
 export type FormatterStatusResponse = FormatterStatusResponses[keyof FormatterStatusResponses]
 
+export type ExperimentalJevAutoData = {
+  body?: {
+    prompt: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/jev/auto"
+}
+
+export type ExperimentalJevAutoErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ExperimentalJevAutoError = ExperimentalJevAutoErrors[keyof ExperimentalJevAutoErrors]
+
+export type ExperimentalJevAutoResponses = {
+  /**
+   * Success
+   */
+  200: {
+    modelClass?: "class1" | "class2" | "class3"
+    error?: string
+  }
+}
+
+export type ExperimentalJevAutoResponse = ExperimentalJevAutoResponses[keyof ExperimentalJevAutoResponses]
+
 export type McpStatusData = {
   body?: never
   path?: never
@@ -9502,6 +9540,10 @@ export type SessionCreateErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ForbiddenError
+   */
+  403: ForbiddenError
 }
 
 export type SessionCreateError = SessionCreateErrors[keyof SessionCreateErrors]
@@ -9943,6 +9985,10 @@ export type SessionForkErrors = {
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
   /**
+   * ForbiddenError
+   */
+  403: ForbiddenError
+  /**
    * NotFoundError
    */
   404: NotFoundError
@@ -9988,6 +10034,36 @@ export type SessionAbortResponses = {
 }
 
 export type SessionAbortResponse = SessionAbortResponses[keyof SessionAbortResponses]
+
+export type SessionForceSendData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/force_send"
+}
+
+export type SessionForceSendErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+}
+
+export type SessionForceSendError = SessionForceSendErrors[keyof SessionForceSendErrors]
+
+export type SessionForceSendResponses = {
+  /**
+   * Queued messages sent
+   */
+  200: boolean
+}
+
+export type SessionForceSendResponse = SessionForceSendResponses[keyof SessionForceSendResponses]
 
 export type SessionInitData = {
   body?: {
@@ -10189,6 +10265,48 @@ export type SessionPromptAsyncResponses = {
 }
 
 export type SessionPromptAsyncResponse = SessionPromptAsyncResponses[keyof SessionPromptAsyncResponses]
+
+export type SessionBtwData = {
+  body?: {
+    question: string
+    model: {
+      providerID: string
+      modelID: string
+    }
+    agent?: string
+    variant?: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/btw"
+}
+
+export type SessionBtwErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type SessionBtwError = SessionBtwErrors[keyof SessionBtwErrors]
+
+export type SessionBtwResponses = {
+  /**
+   * Side question answer
+   */
+  200: string
+}
+
+export type SessionBtwResponse = SessionBtwResponses[keyof SessionBtwResponses]
 
 export type SessionCommandData = {
   body?: {

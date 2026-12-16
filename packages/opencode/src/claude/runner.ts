@@ -3,7 +3,14 @@
 // Distil's permission prompts, and performs the phase rewinds described in ./phase.ts.
 import path from "path"
 import { Cause, Effect, Exit } from "effect"
-import type { HookCallbackMatcher, HookEvent, Options, PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+import type {
+  HookCallbackMatcher,
+  HookEvent,
+  HookJSONOutput,
+  Options,
+  PermissionResult,
+  SDKMessage,
+} from "@anthropic-ai/claude-agent-sdk"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
@@ -95,7 +102,15 @@ export const run = Effect.fn("ClaudeRunner.run")(function* (input: {
   const user = last.info
   const modelID: ClaudeCode.ModelID =
     user.model.providerID === ClaudeCode.PROVIDER_ID && ClaudeCode.isModel(user.model.modelID) ? user.model.modelID : "sonnet"
-  const request = promptText(last.parts)
+  // Every user message since Claude last answered: messages sent while a previous turn was running and never reached
+  // it are answered together with the newest one.
+  const request =
+    input.messages
+      .slice(input.messages.findLastIndex((m) => m.info.role === "assistant") + 1)
+      .filter((m) => m.info.role === "user")
+      .map((m) => promptText(m.parts))
+      .filter((text) => text.trim())
+      .join("\n\n") || promptText(last.parts)
   const stored = yield* Effect.promise(() => ClaudeCode.readState(input.sessionID))
   // Turns the user reverted in Distil are still in Claude Code's own session. Fork it back to where it stood before
   // the earliest reverted turn (or start fresh if that turn began the session) so Claude forgets them too.
@@ -159,7 +174,38 @@ export const run = Effect.fn("ClaudeRunner.run")(function* (input: {
   const phasesOn = process.env.OPENCODE_DISABLE_PHASES !== "1"
   const phases = phasesOn ? ClaudePhase.create({ firstPhase: stored.phases ?? 0, sdk }) : undefined
   const savings: ClaudeHooks.Savings = new Map()
-  const hooks = mergeHooks(ClaudeHooks.create({ context: () => request, savings }), phases?.hooks ?? {})
+  // Messages the user sends while this turn runs are steered in after the next tool call finishes, the way Claude Code
+  // itself delivers them; any still undelivered when the turn ends get a turn of their own (prompt.ts).
+  const steered = new Set<string>()
+  const steer: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {
+    PostToolUse: [
+      {
+        hooks: [
+          async (hook): Promise<HookJSONOutput> => {
+            if (hook.hook_event_name !== "PostToolUse") return {}
+            const exit = await bridge.promise(sessions.messages({ sessionID: input.sessionID }).pipe(Effect.exit))
+            if (Exit.isFailure(exit)) return {}
+            const fresh = exit.value.filter(
+              (m) => m.info.role === "user" && m.info.id > user.id && routes(m.info) && !steered.has(m.info.id),
+            )
+            const text = fresh
+              .map((m) => promptText(m.parts))
+              .filter((t) => t.trim())
+              .join("\n\n")
+            fresh.forEach((m) => steered.add(m.info.id))
+            if (!text) return {}
+            return {
+              hookSpecificOutput: {
+                hookEventName: "PostToolUse",
+                additionalContext: `The user sent a new message while you were working. Take it into account from here on:\n\n${text}`,
+              },
+            }
+          },
+        ],
+      },
+    ],
+  }
+  const hooks = mergeHooks(ClaudeHooks.create({ context: () => request, savings }), phases?.hooks ?? {}, steer)
   const ruleset = Permission.merge(input.agent.permission, input.session.permission ?? [])
 
   // Streaming state, shared across the queries one turn may take when phases rewind.
