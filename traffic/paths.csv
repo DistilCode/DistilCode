@@ -1,0 +1,11 @@
+snapshot_date,path,title,count,uniques
+2027-01-01,/DistilCode/DistilCode,Overview,74,51
+2027-01-01,/DistilCode/DistilCode/commits,/commits,11,3
+2027-01-01,/DistilCode/DistilCode/pulse,/pulse,9,2
+2027-01-01,/DistilCode/DistilCode/graphs/traffic,/graphs/traffic,8,2
+2027-01-01,/DistilCode/DistilCode/tree/main/.codegraph,/tree/main/.codegraph,4,3
+2027-01-01,/DistilCode/DistilCode/issues,/issues,4,2
+2027-01-01,/DistilCode/DistilCode/graphs/commit-activity,/graphs/commit-activity,2,2
+2027-01-01,/DistilCode/DistilCode/agents,/agents,1,1
+2027-01-01,/DistilCode/DistilCode/blob/main/SECURITY.md,/blob/main/SECURITY.md,1,1
+2027-01-01,/DistilCode/DistilCode/blob/main/bun.lock,/blob/main/bun.lock,1,1
