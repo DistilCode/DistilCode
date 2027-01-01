@@ -1,0 +1,59 @@
+name: Save traffic stats
+
+# GitHub keeps repo traffic for only 14 days. This saves it every day to the
+# `traffic-data` branch (kept off main so main's history stays clean).
+on:
+  schedule:
+    - cron: "30 2 * * *"   # 02:30 UTC = 8:00 AM IST
+  workflow_dispatch:
+
+permissions:
+  contents: write           # lets GITHUB_TOKEN push to the traffic-data branch
+
+concurrency:
+  group: traffic-stats
+  cancel-in-progress: false
+
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the logger script from main
+        uses: actions/checkout@v4
+        with:
+          path: src
+          sparse-checkout: .github/scripts
+
+      - name: Check out (or create) the traffic-data branch
+        run: |
+          git clone --no-checkout "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+          cd data
+          if git ls-remote --exit-code --heads origin traffic-data >/dev/null; then
+            git checkout traffic-data
+          else
+            git checkout --orphan traffic-data
+            git rm -rf --quiet . || true
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fetch and merge today's numbers
+        working-directory: data
+        run: python3 ../src/.github/scripts/save_traffic.py
+        env:
+          REPO: ${{ github.repository }}
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+          DATA_DIR: traffic
+
+      - name: Commit
+        working-directory: data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add traffic
+          if git diff --cached --quiet; then
+            echo "No change today."
+          else
+            git commit -m "Traffic stats for $(date -u +%F)"
+            git push origin traffic-data
+          fi
